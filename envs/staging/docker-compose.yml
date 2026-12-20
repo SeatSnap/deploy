@@ -1,0 +1,284 @@
+# Portainer stack "seatsnap-staging". Images use a moving tag; version info is baked into the images. CI never edits this file.
+# Secrets are ${VARS} set in Portainer's stack environment. Never commit values.
+# Requires the external network: docker network create observability
+
+x-service: &service
+  restart: unless-stopped
+  mem_limit: 256m
+  networks: [default, observability]
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready', timeout=3)"]
+    interval: 10s
+    timeout: 5s
+    retries: 5
+    start_period: 10s
+
+x-env: &env
+  APP_ENV: staging
+  KAFKA_BOOTSTRAP: redpanda:9092
+  REDIS_URL: redis://valkey:6379/0
+  OPENSEARCH_URL: http://opensearch:9200
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
+
+services:
+  # ---------- backing services ----------
+  postgres:
+    image: postgres:16.6-alpine
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - staging_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Idempotent: creates one DB + one user per service, each able to connect to its own DB only.
+  # Inline (no bind-mounted file) because Portainer CE git stacks can't mount repo files.
+  db-init:
+    image: postgres:16.6-alpine
+    restart: "no"
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      PGHOST: postgres
+      PGUSER: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      EVENTS_DB_PASSWORD: ${EVENTS_DB_PASSWORD}
+      INVENTORY_DB_PASSWORD: ${INVENTORY_DB_PASSWORD}
+      BOOKING_DB_PASSWORD: ${BOOKING_DB_PASSWORD}
+      PAYMENTS_DB_PASSWORD: ${PAYMENTS_DB_PASSWORD}
+      TICKETS_DB_PASSWORD: ${TICKETS_DB_PASSWORD}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        for svc in events inventory booking payments tickets; do
+          case $$svc in
+            events) pw="$$EVENTS_DB_PASSWORD" ;;
+            inventory) pw="$$INVENTORY_DB_PASSWORD" ;;
+            booking) pw="$$BOOKING_DB_PASSWORD" ;;
+            payments) pw="$$PAYMENTS_DB_PASSWORD" ;;
+            tickets) pw="$$TICKETS_DB_PASSWORD" ;;
+          esac
+          psql -v ON_ERROR_STOP=1 -v svc="$$svc" -v pw="$$pw" -d postgres <<'SQL'
+        SELECT format('CREATE ROLE %I LOGIN', :'svc') WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'svc') \gexec
+        ALTER ROLE :"svc" PASSWORD :'pw';
+        SELECT format('CREATE DATABASE %I OWNER %I', :'svc', :'svc') WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = :'svc') \gexec
+        REVOKE CONNECT ON DATABASE :"svc" FROM PUBLIC;
+        GRANT CONNECT ON DATABASE :"svc" TO :"svc";
+        SQL
+        done
+
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.13
+    restart: unless-stopped
+    mem_limit: 1536m
+    command:
+      - redpanda
+      - start
+      - --smp=1
+      - --memory=1G
+      - --overprovisioned
+      - --mode=dev-container
+      - --kafka-addr=internal://0.0.0.0:9092
+      - --advertise-kafka-addr=internal://redpanda:9092
+    volumes:
+      - staging_redpanda_data:/var/lib/redpanda/data
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true'"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+  topics-init:
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.13
+    restart: "no"
+    depends_on:
+      redpanda: { condition: service_healthy }
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        for t in cmd.inventory cmd.payments cmd.tickets evt.inventory evt.payments evt.tickets evt.booking evt.catalog; do
+          for name in $$t $$t.dlq; do
+            rpk topic create $$name -p 3 -r 1 -X brokers=redpanda:9092 || true
+          done
+        done
+
+  valkey:
+    image: valkey/valkey:8.0.1-alpine
+    restart: unless-stopped
+    mem_limit: 300m
+    command: ["valkey-server", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Security plugin is off for now (internal network only, nothing published). Enabled in week 2.
+  opensearch:
+    image: opensearchproject/opensearch:2.17.1
+    restart: unless-stopped
+    mem_limit: 1g
+    environment:
+      discovery.type: single-node
+      OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+    ulimits:
+      memlock: { soft: -1, hard: -1 }
+    volumes:
+      - staging_opensearch_data:/usr/share/opensearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  migrate-events:
+    image: ghcr.io/sneatsnap/seatsnap-events:staging
+    restart: "no"
+    depends_on:
+      db-init: { condition: service_completed_successfully }
+    environment:
+      DATABASE_URL: postgresql+psycopg://events:${EVENTS_DB_PASSWORD}@postgres:5432/events
+    command: ["sh", "-c", "if [ -f migrations/alembic.ini ]; then alembic -c migrations/alembic.ini upgrade head; else echo 'no migrations yet'; fi"]
+
+  events:
+    <<: *service
+    image: ghcr.io/sneatsnap/seatsnap-events:staging
+    environment:
+      <<: *env
+      DATABASE_URL: postgresql+psycopg://events:${EVENTS_DB_PASSWORD}@postgres:5432/events
+    depends_on:
+      migrate-events: { condition: service_completed_successfully }
+      valkey: { condition: service_healthy }
+      opensearch: { condition: service_healthy }
+      redpanda: { condition: service_healthy }
+      topics-init: { condition: service_completed_successfully }
+
+  migrate-inventory:
+    image: ghcr.io/sneatsnap/seatsnap-inventory:staging
+    restart: "no"
+    depends_on:
+      db-init: { condition: service_completed_successfully }
+    environment:
+      DATABASE_URL: postgresql+psycopg://inventory:${INVENTORY_DB_PASSWORD}@postgres:5432/inventory
+    command: ["sh", "-c", "if [ -f migrations/alembic.ini ]; then alembic -c migrations/alembic.ini upgrade head; else echo 'no migrations yet'; fi"]
+
+  inventory:
+    <<: *service
+    image: ghcr.io/sneatsnap/seatsnap-inventory:staging
+    environment:
+      <<: *env
+      DATABASE_URL: postgresql+psycopg://inventory:${INVENTORY_DB_PASSWORD}@postgres:5432/inventory
+    depends_on:
+      migrate-inventory: { condition: service_completed_successfully }
+      valkey: { condition: service_healthy }
+      redpanda: { condition: service_healthy }
+      topics-init: { condition: service_completed_successfully }
+
+  migrate-booking:
+    image: ghcr.io/sneatsnap/seatsnap-booking:staging
+    restart: "no"
+    depends_on:
+      db-init: { condition: service_completed_successfully }
+    environment:
+      DATABASE_URL: postgresql+psycopg://booking:${BOOKING_DB_PASSWORD}@postgres:5432/booking
+    command: ["sh", "-c", "if [ -f migrations/alembic.ini ]; then alembic -c migrations/alembic.ini upgrade head; else echo 'no migrations yet'; fi"]
+
+  booking:
+    <<: *service
+    image: ghcr.io/sneatsnap/seatsnap-booking:staging
+    environment:
+      <<: *env
+      DATABASE_URL: postgresql+psycopg://booking:${BOOKING_DB_PASSWORD}@postgres:5432/booking
+    depends_on:
+      migrate-booking: { condition: service_completed_successfully }
+      redpanda: { condition: service_healthy }
+      topics-init: { condition: service_completed_successfully }
+
+  migrate-payments:
+    image: ghcr.io/sneatsnap/seatsnap-payments:staging
+    restart: "no"
+    depends_on:
+      db-init: { condition: service_completed_successfully }
+    environment:
+      DATABASE_URL: postgresql+psycopg://payments:${PAYMENTS_DB_PASSWORD}@postgres:5432/payments
+    command: ["sh", "-c", "if [ -f migrations/alembic.ini ]; then alembic -c migrations/alembic.ini upgrade head; else echo 'no migrations yet'; fi"]
+
+  payments:
+    <<: *service
+    image: ghcr.io/sneatsnap/seatsnap-payments:staging
+    environment:
+      <<: *env
+      DATABASE_URL: postgresql+psycopg://payments:${PAYMENTS_DB_PASSWORD}@postgres:5432/payments
+    depends_on:
+      migrate-payments: { condition: service_completed_successfully }
+      redpanda: { condition: service_healthy }
+      topics-init: { condition: service_completed_successfully }
+
+  migrate-tickets:
+    image: ghcr.io/sneatsnap/seatsnap-tickets:staging
+    restart: "no"
+    depends_on:
+      db-init: { condition: service_completed_successfully }
+    environment:
+      DATABASE_URL: postgresql+psycopg://tickets:${TICKETS_DB_PASSWORD}@postgres:5432/tickets
+    command: ["sh", "-c", "if [ -f migrations/alembic.ini ]; then alembic -c migrations/alembic.ini upgrade head; else echo 'no migrations yet'; fi"]
+
+  tickets:
+    <<: *service
+    image: ghcr.io/sneatsnap/seatsnap-tickets:staging
+    environment:
+      <<: *env
+      DATABASE_URL: postgresql+psycopg://tickets:${TICKETS_DB_PASSWORD}@postgres:5432/tickets
+    depends_on:
+      migrate-tickets: { condition: service_completed_successfully }
+      redpanda: { condition: service_healthy }
+      topics-init: { condition: service_completed_successfully }
+
+  gateway:
+    <<: *service
+    image: ghcr.io/sneatsnap/seatsnap-gateway:staging
+    environment:
+      <<: *env
+    depends_on:
+      events: { condition: service_healthy }
+      inventory: { condition: service_healthy }
+      booking: { condition: service_healthy }
+      payments: { condition: service_healthy }
+      tickets: { condition: service_healthy }
+
+  # Only published port. Caddy on the host forwards the public subdomain to it.
+  frontend:
+    image: ghcr.io/sneatsnap/seatsnap-frontend:staging
+    restart: unless-stopped
+    mem_limit: 64m
+    networks: [default, observability]
+    environment:
+      APP_ENV: staging
+    ports:
+      - "127.0.0.1:18081:8080"
+    depends_on:
+      gateway: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+networks:
+  observability:
+    external: true
+
+volumes:
+  staging_pgdata:
+  staging_redpanda_data:
+  staging_opensearch_data:
