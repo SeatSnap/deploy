@@ -142,7 +142,7 @@ services:
       start_period: 30s
 
   migrate-events:
-    image: ghcr.io/sneatsnap/seatsnap-events:staging
+    image: ghcr.io/seatsnap/seatsnap-events:staging
     restart: "no"
     depends_on:
       db-init: { condition: service_completed_successfully }
@@ -152,7 +152,7 @@ services:
 
   events:
     <<: *service
-    image: ghcr.io/sneatsnap/seatsnap-events:staging
+    image: ghcr.io/seatsnap/seatsnap-events:staging
     environment:
       <<: *env
       DATABASE_URL: postgresql+psycopg://events:${EVENTS_DB_PASSWORD}@postgres:5432/events
@@ -164,7 +164,7 @@ services:
       topics-init: { condition: service_completed_successfully }
 
   migrate-inventory:
-    image: ghcr.io/sneatsnap/seatsnap-inventory:staging
+    image: ghcr.io/seatsnap/seatsnap-inventory:staging
     restart: "no"
     depends_on:
       db-init: { condition: service_completed_successfully }
@@ -174,7 +174,7 @@ services:
 
   inventory:
     <<: *service
-    image: ghcr.io/sneatsnap/seatsnap-inventory:staging
+    image: ghcr.io/seatsnap/seatsnap-inventory:staging
     environment:
       <<: *env
       DATABASE_URL: postgresql+psycopg://inventory:${INVENTORY_DB_PASSWORD}@postgres:5432/inventory
@@ -185,7 +185,7 @@ services:
       topics-init: { condition: service_completed_successfully }
 
   migrate-booking:
-    image: ghcr.io/sneatsnap/seatsnap-booking:staging
+    image: ghcr.io/seatsnap/seatsnap-booking:staging
     restart: "no"
     depends_on:
       db-init: { condition: service_completed_successfully }
@@ -195,7 +195,7 @@ services:
 
   booking:
     <<: *service
-    image: ghcr.io/sneatsnap/seatsnap-booking:staging
+    image: ghcr.io/seatsnap/seatsnap-booking:staging
     environment:
       <<: *env
       DATABASE_URL: postgresql+psycopg://booking:${BOOKING_DB_PASSWORD}@postgres:5432/booking
@@ -205,7 +205,7 @@ services:
       topics-init: { condition: service_completed_successfully }
 
   migrate-payments:
-    image: ghcr.io/sneatsnap/seatsnap-payments:staging
+    image: ghcr.io/seatsnap/seatsnap-payments:staging
     restart: "no"
     depends_on:
       db-init: { condition: service_completed_successfully }
@@ -215,7 +215,7 @@ services:
 
   payments:
     <<: *service
-    image: ghcr.io/sneatsnap/seatsnap-payments:staging
+    image: ghcr.io/seatsnap/seatsnap-payments:staging
     environment:
       <<: *env
       DATABASE_URL: postgresql+psycopg://payments:${PAYMENTS_DB_PASSWORD}@postgres:5432/payments
@@ -225,7 +225,7 @@ services:
       topics-init: { condition: service_completed_successfully }
 
   migrate-tickets:
-    image: ghcr.io/sneatsnap/seatsnap-tickets:staging
+    image: ghcr.io/seatsnap/seatsnap-tickets:staging
     restart: "no"
     depends_on:
       db-init: { condition: service_completed_successfully }
@@ -235,7 +235,7 @@ services:
 
   tickets:
     <<: *service
-    image: ghcr.io/sneatsnap/seatsnap-tickets:staging
+    image: ghcr.io/seatsnap/seatsnap-tickets:staging
     environment:
       <<: *env
       DATABASE_URL: postgresql+psycopg://tickets:${TICKETS_DB_PASSWORD}@postgres:5432/tickets
@@ -246,7 +246,7 @@ services:
 
   gateway:
     <<: *service
-    image: ghcr.io/sneatsnap/seatsnap-gateway:staging
+    image: ghcr.io/seatsnap/seatsnap-gateway:staging
     environment:
       <<: *env
     depends_on:
@@ -258,7 +258,7 @@ services:
 
   # Only published port. Caddy on the host forwards the public subdomain to it.
   frontend:
-    image: ghcr.io/sneatsnap/seatsnap-frontend:staging
+    image: ghcr.io/seatsnap/seatsnap-frontend:staging
     restart: unless-stopped
     mem_limit: 64m
     networks: [default, observability]
