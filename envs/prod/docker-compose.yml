@@ -113,14 +113,19 @@ services:
     image: valkey/valkey:8.0.1-alpine
     restart: unless-stopped
     mem_limit: 300m
-    command: ["valkey-server", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    # volatile-lru only evicts keys that have a TTL; AOF keeps data across restarts.
+    command: ["valkey-server", "--maxmemory", "256mb", "--maxmemory-policy", "volatile-lru", "--appendonly", "yes"]
+    volumes:
+      - prod_valkey_data:/data
     healthcheck:
       test: ["CMD", "valkey-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 10
 
-  # Security plugin is off for now (internal network only, nothing published). Enabled in week 2.
+  # Security plugin ON: basic auth with user "admin". HTTP TLS is off because the port is never
+  # published and only this stack reaches it; node-to-node transport stays encrypted.
+  # The password must be strong (8+ chars, upper, lower, digit, symbol) or OpenSearch will not start.
   opensearch:
     image: opensearchproject/opensearch:2.17.1
     restart: unless-stopped
@@ -128,14 +133,14 @@ services:
     environment:
       discovery.type: single-node
       OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
-      DISABLE_SECURITY_PLUGIN: "true"
-      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      OPENSEARCH_INITIAL_ADMIN_PASSWORD: ${OPENSEARCH_ADMIN_PASSWORD:?set OPENSEARCH_ADMIN_PASSWORD}
+      plugins.security.ssl.http.enabled: "false"
     ulimits:
       memlock: { soft: -1, hard: -1 }
     volumes:
       - prod_opensearch_data:/usr/share/opensearch/data
     healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health || exit 1"]
+      test: ["CMD-SHELL", "curl -sf -u admin:$$OPENSEARCH_INITIAL_ADMIN_PASSWORD http://localhost:9200/_cluster/health || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -155,6 +160,8 @@ services:
     image: ghcr.io/seatsnap/seatsnap-events:prod
     environment:
       <<: *env
+      OPENSEARCH_USER: admin
+      OPENSEARCH_PASSWORD: ${OPENSEARCH_ADMIN_PASSWORD}
       DATABASE_URL: postgresql+psycopg://events:${EVENTS_DB_PASSWORD}@postgres:5432/events
     depends_on:
       migrate-events: { condition: service_completed_successfully }
@@ -282,3 +289,4 @@ volumes:
   prod_pgdata:
   prod_redpanda_data:
   prod_opensearch_data:
+  prod_valkey_data:
