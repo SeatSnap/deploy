@@ -1,0 +1,6 @@
+# Placeholder: one receiver that drops alerts. Week 3 adds the team-chat webhook.
+route:
+  receiver: default
+  group_by: [alertname, env]
+receivers:
+  - name: default
