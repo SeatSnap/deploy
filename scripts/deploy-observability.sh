@@ -9,7 +9,9 @@ before=$(git rev-parse HEAD)
 git pull --ff-only
 after=$(git rev-parse HEAD)
 
-docker network inspect observability >/dev/null 2>&1 || docker network create observability
+for net in observability-staging observability-prod; do
+  docker network inspect "$net" >/dev/null 2>&1 || docker network create "$net"
+done
 docker compose -f observability/docker-compose.yml up -d
 
 # Config files are bind-mounted, so compose does not notice edits: restart if observability/ changed.

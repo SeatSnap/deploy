@@ -2,11 +2,11 @@
 # Runs on the server with plain docker compose (not a Portainer git stack, because it
 # bind-mounts config files from this repo). See scripts/deploy-observability.sh.
 #
-# One-time:  docker network create observability
+# One-time:  docker network create observability-staging && docker network create observability-prod
 # Config:    cp .env.example .env   (in this folder) and fill in the values.
 #
-# Only Alloy joins the shared "observability" network, so the app stacks can send OTLP to
-# http://alloy:4318. The backends and Grafana stay on this stack's private network.
+# Only Alloy joins the two "observability-<env>" networks, so each app stack can send OTLP to
+# http://alloy:4318 without reaching the other environment. The backends and Grafana stay on this stack's private network.
 
 x-restart: &restart
   restart: unless-stopped
@@ -98,11 +98,13 @@ services:
       - ./alloy/config.alloy:/etc/alloy/config.alloy:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - alloy_data:/var/lib/alloy/data
-    networks: [default, observability]
+    networks: [default, observability-staging, observability-prod]
     depends_on: [prometheus, loki, tempo]
 
 networks:
-  observability:
+  observability-staging:
+    external: true
+  observability-prod:
     external: true
 
 volumes:

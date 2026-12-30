@@ -1,11 +1,11 @@
 # Portainer stack "seatsnap-prod". Images use a moving tag; version info is baked into the images. CI never edits this file.
 # Secrets are ${VARS} set in Portainer's stack environment. Never commit values.
-# Requires the external network: docker network create observability
+# Requires the external network: docker network create observability-prod
 
 x-service: &service
   restart: unless-stopped
   mem_limit: 256m
-  networks: [default, observability]
+  networks: [default, observability-prod]
   healthcheck:
     test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready', timeout=3)"]
     interval: 10s
@@ -268,7 +268,7 @@ services:
     image: ghcr.io/seatsnap/seatsnap-frontend:prod
     restart: unless-stopped
     mem_limit: 64m
-    networks: [default, observability]
+    networks: [default, observability-prod]
     environment:
       APP_ENV: prod
     ports:
@@ -281,8 +281,10 @@ services:
       timeout: 5s
       retries: 5
 
+# Not shared with the other environment: both use the same service names, so on one network
+# "gateway" or "inventory" could resolve to the wrong environment.
 networks:
-  observability:
+  observability-prod:
     external: true
 
 volumes:
